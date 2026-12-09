@@ -894,15 +894,20 @@ static const char *nm_get_link(struct dentry *dentry, struct inode *inode, struc
 {
     struct nm_inode_info *info = inode->i_private;
     struct inode *real_inode;
-    struct dentry *target_dentry;
+    const char *link;
+
     if (unlikely(!info || !info->r_path.dentry)) return ERR_PTR(-ECHILD);
 
     real_inode = d_backing_inode(info->r_path.dentry);
-    target_dentry = dentry ? info->r_path.dentry : NULL;
-    if (real_inode && real_inode->i_op->get_link) {
-        return real_inode->i_op->get_link(target_dentry, real_inode, done);
-    }
-
+    if (unlikely(!real_inode)) return ERR_PTR(-ECHILD);
+    /* Same order as VFS pick_link: inline targets are already on the inode.
+       Fall back to the backing ->get_link for slow/page symlinks. The string
+       is the module link text (relative or absolute), so a later walk resolves
+       it from the virtual parent, not from the module directory. */
+    link = READ_ONCE(real_inode->i_link);
+    if (link) return link;
+    if (real_inode->i_op && real_inode->i_op->get_link)
+        return real_inode->i_op->get_link(dentry ? info->r_path.dentry : NULL, real_inode, done);
     return ERR_PTR(-EINVAL);
 }
 
@@ -1665,7 +1670,12 @@ static int nm_prepare_rule(const char *r_path, u32 flags, unsigned int uid, unsi
     out->deny_start = deny_start;
     out->deny_end = deny_end;
     if (backed) {
-        int err = kern_path(r_path, LOOKUP_FOLLOW, &out->r_path);
+        /* Do not follow a trailing symlink. LOOKUP_FOLLOW binds the referent,
+           so a module symlink was stored as that file's type, and a target that
+           does not exist yet (ENOENT) rejected the rule. Intermediate links are
+           still followed. The virtual inode then copies S_IFLNK and serves the
+           link text through nm_get_link. */
+        int err = kern_path(r_path, 0, &out->r_path);
         if (err) return err;
         err = nm_unwrap_virtual_backing(&out->r_path);
         if (err) {

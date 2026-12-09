@@ -707,6 +707,17 @@ static int nm_walk_module(struct nm_walk *ctx, int parent_fd, const char *name,
         if (fstatat(parent_fd, name, &st, AT_SYMLINK_NOFOLLOW)) return -errno;
         type = st.st_mode >> 12;
     }
+    /* A child symlink is the object to inject, not a path to walk. Following it
+       drops the link text and skips the entry when the target does not exist yet
+       (another file from this same module, or any other not-yet-injected path).
+       The partition root may itself be a symlink to the real tree; only that
+       one is followed, so its children are still visited. Marker names stay
+       markers and are never turned into rules. */
+    if (type == DT_LNK && parent) {
+        if (!strcmp(name, ".replace") || !strcmp(name, ".remove")) return 0;
+        if (!ctx->catalog) nm_emit(ctx, 0);
+        return 0;
+    }
     if (type == DT_LNK) {
         if (fstatat(parent_fd, name, &st, 0)) return errno == ENOENT || errno == ENOTDIR ? 0 : -errno;
         type = st.st_mode >> 12;
